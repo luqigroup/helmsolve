@@ -1,5 +1,5 @@
 """The data, the fused misfit and gradient, and the adjoint product of
-:class:`~helmsolve.Helmholtz2D` on the GPU (``solver="cudss"``): every step on the device,
+:class:`~helmsolve.Helmholtz` on the GPU (``solver="cudss"``): every step on the device,
 in double precision.
 
 Per sample and frequency: the matrix values ``DEL + (omega^2 c m)[row] B`` on the fixed
@@ -61,6 +61,10 @@ class GpuMisfit:
     def _contract(self, f: int, lam: torch.Tensor, u: torch.Tensor) -> torch.Tensor:
         """``-Re omega^2 c sum_s conj(lam) (B u)`` ``(Ne,)``."""
         return -(torch.einsum("ij,ij->i", lam.conj(), self.B @ u) * self.cw[f]).real
+
+    def wavefields(self, m: np.ndarray, f: int) -> torch.Tensor:
+        """``(Ne, n_src)`` wavefields at one model and frequency index."""
+        return self._forward(f, torch.from_numpy(m).to(self.device))[1]
 
     def data(self, m: np.ndarray, fields: bool = False):
         out = np.empty((m.shape[0],) + self.data_shape, complex)

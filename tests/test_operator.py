@@ -1,5 +1,6 @@
-"""The scheme against the exact Green's function, and the adjoint and gradient against
-linearization and finite differences."""
+"""The scheme against the exact Green's functions in 2-D and 3-D, the 3-D stencil's
+dispersion, and the adjoint and gradient against linearization and finite differences in
+both."""
 
 from __future__ import annotations
 
@@ -9,10 +10,12 @@ import scipy.sparse.linalg as spla
 import scipy.special as ss
 import torch
 
-from helmsolve import Helmholtz2D, PMLGrid, optimal_stencil, points_per_wavelength
+from helmsolve import Helmholtz, PMLGrid, optimal_stencil, points_per_wavelength
 from helmsolve.acquisition import transmission_geometry
 from helmsolve.assembly import HelmholtzMatrix
 from helmsolve.models import gaussian_lens, slowness
+from helmsolve.solvers import superlu
+from helmsolve.stencil import directions, standard_stencil
 
 
 @pytest.mark.parametrize("n,h,f", [(201, 10.0, 4.0), (101, 20.0, 4.0)])
@@ -32,12 +35,49 @@ def test_green_function(n, h, f):
     assert np.abs(u[inner] - exact).max() <= 0.02 * np.abs(exact).max()
 
 
-@pytest.fixture(scope="module")
-def small_op():
-    grid = PMLGrid((40, 48), (25.0, 25.0), pml=8)
-    v = gaussian_lens((40, 48), 25.0, width_x=0.125, width_z=0.25)
-    st = optimal_stencil(*points_per_wavelength(v.min(), v.max(), 25.0, 3.0, 5.0))
-    op = Helmholtz2D(grid, [3.0, 5.0], *transmission_geometry(grid, n_sources=7), st, workers=2)
+def test_green_function_3d():
+    """A unit source at a node of a 2 km/s medium against ``-h^3 exp(-i k r) / (4 pi r)``
+    (``r`` in metres), 13 points per wavelength, away from the source and the layers."""
+    n, h, f = 25, 25.0, 6.0
+    grid = PMLGrid((n, n, n), (h, h, h), pml=6)
+    H = HelmholtzMatrix(grid, optimal_stencil(*points_per_wavelength(2, 2, h, f, f), ndim=3), f)
+    c = n // 2
+    b = np.zeros(grid.size_extended, complex)
+    b[grid.cut_index[c + n * c + n * n * c]] = 1.0
+    lu = superlu.factorize(H, H.values(np.full(grid.size_extended, 0.25)))
+    u = grid.unflat(grid.cut(lu.solve(b)))
+    z, x, y = grid.axes()
+    r = np.sqrt((z[:, None, None] - z[c]) ** 2 + (x[None, :, None] - x[c]) ** 2
+                + (y[None, None, :] - y[c]) ** 2)
+    box = lambda q: np.abs(q - q[c]) < 0.8 * q[c]
+    inner = (r > 2 * h) & box(z)[:, None, None] & box(x)[None, :, None] & box(y)[None, None, :]
+    exact = -h ** 3 * np.exp(-2j * np.pi * f / 2000.0 * r[inner]) / (4 * np.pi * r[inner])
+    assert np.abs(u[inner] - exact).max() <= 0.03 * np.abs(exact).max()
+
+
+def test_stencil_3d():
+    """The fitted 27-point weights keep the phase error over every direction below 0.5% from
+    4 to 12 points per wavelength, where the 7-point scheme's reaches 13%."""
+    st = optimal_stencil(4.0, 12.0, ndim=3)
+    assert abs(sum(st.lap) - 1) < 1e-12 and abs(sum(st.mass) - 1) < 1e-12
+    g, dirs = np.linspace(4.0, 12.0, 9), directions(3, 12)
+    assert np.abs(st.phase_error(g, dirs)).max() < 5e-3
+    assert np.abs(standard_stencil(3).phase_error(g, dirs)).max() > 0.1
+
+
+SMALL = {2: dict(n=(40, 48), h=25.0, pml=8, n_sources=7, receiver_stride=1),
+         3: dict(n=(10, 12, 11), h=50.0, pml=4, n_sources=2, receiver_stride=3)}
+
+
+@pytest.fixture(scope="module", params=[2, 3], ids=["2d", "3d"])
+def small_op(request):
+    c = SMALL[request.param]
+    grid = PMLGrid(c["n"], (c["h"],) * len(c["n"]), pml=c["pml"])
+    v = gaussian_lens(c["n"], c["h"], width_x=0.125, width_z=0.25)
+    st = optimal_stencil(*points_per_wavelength(v.min(), v.max(), c["h"], 3.0, 5.0),
+                         ndim=grid.ndim)
+    geometry = transmission_geometry(grid, c["n_sources"], c["receiver_stride"])
+    op = Helmholtz(grid, [3.0, 5.0], *geometry, st, workers=2)
     return op, grid.pad(grid.flat(slowness(v)))
 
 

@@ -1,15 +1,16 @@
-"""The Helmholtz matrix at one frequency (Chen, Cheng, Feng and Wu, 2013):
+"""The Helmholtz matrix at one frequency, in 2-D or 3-D:
 
     A(m) = DEL + omega^2 C diag(m) B,     omega^2 = 1e-6 (2 pi f)^2,
 
 with ``m`` the squared slowness (s^2/km^2) on the extended grid, ``DEL`` the stretched,
-angle-blended Laplacian, ``C`` the diagonal of the stretching factors ``gamma_z gamma_x``
-and ``B`` the anti-lumped mass. The ``1e-6`` turns km^-2 into m^-2, as the spacing is in
-metres. Along an axis the stretched second difference of row ``i`` is ``(g_{i-1/2} u_{i-1} -
-(g_{i-1/2} + g_{i+1/2}) u_i + g_{i+1/2} u_{i+1}) / h^2`` with ``g = 1 / gamma`` at the faces;
-the axis-aligned part of ``DEL`` carries the other axis' ``gamma`` at the node, the rotated
-part that ``gamma`` one node over (at the node the diagonal arm reaches). This follows the
-Julia reference implementation (``SVGDADMMSampler.jl``,
+line-averaged Laplacian, ``C`` the diagonal of the product of the axes' stretching factors
+``gamma`` and ``B`` the spread mass (:mod:`helmsolve.stencil`). The ``1e-6`` turns km^-2 into
+m^-2, as the spacing is in metres. This is the stretched operator ``sum_a (1 / gamma_a) d_a
+((1 / gamma_a) d_a) + omega^2 m`` multiplied by ``prod_a gamma_a``: along axis ``a`` the
+stretched second difference of row ``i`` is ``(g_{i-1/2} u_{i-1} - (g_{i-1/2} + g_{i+1/2})
+u_i + g_{i+1/2} u_{i+1}) / h^2`` with ``g = 1 / gamma_a`` at the faces, taken on each line
+the stencil averages over and multiplied by the other axes' ``gamma`` on that line. In 2-D
+this is the Julia reference implementation (``SVGDADMMSampler.jl``,
 ``src/fwi/helmholtz.jl``), which the tests match.
 
 Only ``diag(m)`` depends on the model, so :class:`HelmholtzMatrix` stores ``DEL`` and ``B``
@@ -21,6 +22,7 @@ its pattern is, so ``A^T`` and ``A^H`` live on the same pattern with the values 
 
 from __future__ import annotations
 
+import itertools
 import math
 
 import numpy as np
@@ -68,8 +70,26 @@ def _shift(n: int, k: int) -> sp.csr_matrix:
     return sp.diags([np.ones(n - abs(k))], [k], shape=(n, n), format="csr")
 
 
+def _kron(mats: list) -> sp.csr_matrix:
+    """The operator on the flattened grid (``z`` fastest) acting as ``mats[a]`` on axis
+    ``a``: ``kron(mats[-1], ..., mats[0])``."""
+    out = mats[0]
+    for mat in mats[1:]:
+        out = sp.kron(mat, out, format="csr")
+    return out
+
+
+def _kron_vector(vecs: list) -> np.ndarray:
+    """``prod_a vecs[a][i_a]`` on the flattened grid (``z`` fastest)."""
+    out = vecs[0]
+    for v in vecs[1:]:
+        out = (v[:, None] * out[None, :]).ravel()
+    return out
+
+
 class HelmholtzMatrix:
-    """``A(m)`` at one frequency on ``grid``; :meth:`__call__` returns it as CSR.
+    """``A(m)`` at one frequency on ``grid`` (2-D or 3-D); :meth:`__call__` returns it as
+    CSR.
 
     Attributes:
         indptr, indices: The fixed CSR pattern (symmetric).
@@ -84,27 +104,35 @@ class HelmholtzMatrix:
                  a0: float = PML_A0, f0: float = PML_F0) -> None:
         if freq <= 0:
             raise ValueError(f"frequency must be positive; got {freq!r}")
+        if stencil.ndim != grid.ndim:
+            raise ValueError(f"a {stencil.ndim}-D stencil on a {grid.ndim}-D grid")
         self.grid, self.stencil, self.freq = grid, stencil, float(freq)
         self.omega2 = omega_squared(freq)
-        nze, nxe = grid.ne
+        d = grid.ndim
         beta = 2 * math.pi * a0 * f0 / freq
-        gz, gx = (stretching(n, a, b, beta) for n, a, b in
-                  ((nze, grid.top, grid.bottom), (nxe, grid.left, grid.right)))
-        dzz = _second_difference(stretching(nze, grid.top, grid.bottom, beta, -0.5),
-                                 stretching(nze, grid.top, grid.bottom, beta, 0.5), grid.h[0])
-        dxx = _second_difference(stretching(nxe, grid.left, grid.right, beta, -0.5),
-                                 stretching(nxe, grid.left, grid.right, beta, 0.5), grid.h[1])
-        b, w = stencil.b, (1 - stencil.b) / 2
-        kron = lambda x, z: sp.kron(x, z, format="csr")
-        lap = (b * (kron(dxx, sp.diags(gz)) + kron(sp.diags(gx), dzz))
-               + w * (kron(dxx, _target_diagonal(gz, 1)) + kron(_target_diagonal(gx, 1), dzz))
-               + w * (kron(dxx, _target_diagonal(gz, -1)) + kron(_target_diagonal(gx, -1), dzz)))
-        shift = lambda kx, kz: kron(_shift(nxe, kx), _shift(nze, kz))
-        n = nze * nxe
-        mass = stencil.c * sp.identity(n, format="csr")
-        mass = mass + stencil.d * 0.25 * (shift(-1, 0) + shift(1, 0) + shift(0, -1) + shift(0, 1))
-        mass = mass + stencil.e * 0.25 * (shift(-1, 1) + shift(1, -1) + shift(-1, -1) + shift(1, 1))
-        self.c = (gz[None, :] * gx[:, None]).ravel()           # z fastest
+        gam = [stretching(ne, a, b, beta) for ne, (a, b) in zip(grid.ne, grid.layers)]
+        second = [_second_difference(stretching(ne, a, b, beta, -0.5),
+                                     stretching(ne, a, b, beta, 0.5), h)
+                  for ne, (a, b), h in zip(grid.ne, grid.layers, grid.h)]
+        n = grid.size_extended
+        lap = sp.csr_matrix((n, n), dtype=complex)
+        for a in range(d):
+            for offset in itertools.product((-1, 0, 1), repeat=d - 1):
+                k = sum(o != 0 for o in offset)
+                w = stencil.lap[k] / (2 ** k * math.comb(d - 1, k))
+                if w == 0:
+                    continue
+                factors = list(offset)
+                factors.insert(a, None)
+                lap = lap + w * _kron([second[b] if o is None else _target_diagonal(gam[b], o)
+                                       for b, o in enumerate(factors)])
+        mass = sp.csr_matrix((n, n))
+        for offset in itertools.product((-1, 0, 1), repeat=d):
+            k = sum(o != 0 for o in offset)
+            w = stencil.mass[k] / (2 ** k * math.comb(d, k))
+            if w != 0:
+                mass = mass + w * _kron([_shift(ne, o) for ne, o in zip(grid.ne, offset)])
+        self.c = _kron_vector(gam)
         pattern = (abs(lap) + abs(mass)).tocsr()
         pattern.sort_indices()
         self.indptr, self.indices = pattern.indptr, pattern.indices

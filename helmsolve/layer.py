@@ -1,4 +1,4 @@
-"""The torch layer of :class:`~helmsolve.Helmholtz2D`: complex data returned as ``(...,
+"""The torch layer of :class:`~helmsolve.Helmholtz`: complex data returned as ``(...,
 2)`` real arrays, the backward pass by adjoint solves. When ``m`` requires a gradient the
 forward pass keeps the wavefields, so the backward pass factors only ``A^H``."""
 

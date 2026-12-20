@@ -45,7 +45,7 @@ def _share_pattern(mats: list[HelmholtzMatrix]) -> None:
             setattr(mt, name, getattr(first, name))
 
 
-class Helmholtz2D:
+class Helmholtz:
     """The map ``m`` (``(B, Ne)`` or ``(Ne,)``, float64, extended grid) to data ``(B,
     n_freq, n_rec, n_src)`` complex. Calling it is a torch layer returning the data as
     ``(..., 2)`` (real and imaginary parts), whose backward pass is the adjoint; when ``m``
@@ -99,7 +99,7 @@ class Helmholtz2D:
         if self._gpu is not None:
             self._gpu.system.free()
 
-    def __enter__(self) -> Helmholtz2D:
+    def __enter__(self) -> Helmholtz:
         return self
 
     def __exit__(self, *exc) -> None:
@@ -145,10 +145,12 @@ class Helmholtz2D:
 
     def wavefields(self, m, frequency: int = 0) -> np.ndarray:
         """Wavefields of every source at one model ``(Ne,)`` and frequency index, ``(Ne,
-        n_src)`` complex (on the CPU whatever the solver)."""
+        n_src)`` complex (a numpy array whatever the solver)."""
         m = self._check(m)
         if m.shape[0] != 1:
             raise ValueError(f"one model at a time; got {m.shape[0]}")
+        if self._gpu is not None:
+            return self._gpu.wavefields(m[0], frequency).cpu().numpy()
         return self._forward(m[0], frequency)[2]
 
     def data(self, m, fields: bool = False):

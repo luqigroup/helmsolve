@@ -1,0 +1,18 @@
+{
+    "experiment_name": "gaussian_lens_3d",
+    "n": 56,
+    "extent": 1000.0,
+    "pml": 10,
+    "frequency": 8.0,
+    "f_peak": 8.0,
+    "width_z": 0.25,
+    "width_x": 0.125,
+    "width_y": 0.2,
+    "contrast": 0.6,
+    "background": 2.0,
+    "solver": "cudss",
+    "seed": 0,
+    "gpu_id": 0,
+    "phase": "train",
+    "upload": 0
+}

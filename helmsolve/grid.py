@@ -1,77 +1,98 @@
-"""The grid with its perfectly matched layer, and the maps between the physical model and
-the extended one the Helmholtz operator lives on.
+"""The grid with its perfectly matched layer, in 2-D or 3-D, and the maps between the
+physical model and the extended one the Helmholtz operator lives on.
 
-A field on the grid is an array ``(nz, nx)``; flattened, ``z`` varies fastest
-(``index = ix * nz + iz``, Fortran order), the layout of the Kronecker products in
-:mod:`helmsolve.assembly`. :meth:`PMLGrid.pad` extends a physical field into the layers by
-replicating its boundary values, so the medium stays constant through them; :meth:`cut`
-takes the interior back. ``cut(pad(m)) == m``, but the two are not adjoints: the adjoint of
-``pad`` is :meth:`pad_adjoint`, which sums each extended value onto the physical point it
-was copied from.
+The axes are ``(z, x)`` in 2-D and ``(z, x, y)`` in 3-D. A field on the grid is an array of
+that shape; flattened, ``z`` varies fastest, then ``x``, then ``y`` (Fortran order), the
+layout of the Kronecker products in :mod:`helmsolve.assembly`. :meth:`PMLGrid.pad` extends a
+physical field into the layers by replicating its boundary values, so the medium stays
+constant through them; :meth:`cut` takes the interior back. ``cut(pad(m)) == m``, but the
+two are not adjoints: the adjoint of ``pad`` is :meth:`pad_adjoint`, which sums each
+extended value onto the physical point it was copied from.
 """
 
 from __future__ import annotations
 
 import numpy as np
 
+AXES = ("z", "x", "y")
+
 
 class PMLGrid:
-    """A 2-D grid ``(nz, nx)`` of spacing ``(hz, hx)`` metres with absorbing layers of
-    ``top``, ``bottom``, ``left`` and ``right`` points (default ``pml`` on every side).
+    """A grid ``n`` (``(nz, nx)`` or ``(nz, nx, ny)``) of spacing ``h`` metres (one per
+    axis) with absorbing layers of ``pml`` points on every side, or of the given widths:
+    ``top``/``bottom`` on ``z``, ``left``/``right`` on ``x`` and ``front``/``back`` on
+    ``y``.
 
     Attributes:
-        n, ne: Physical and extended sizes ``(nz, nx)``.
-        h: Spacing ``(hz, hx)`` in metres.
+        ndim: 2 or 3.
+        n, ne: Physical and extended sizes.
+        h: Spacing per axis, in metres.
+        layers: ``((near, far), ...)``, the layer widths per axis.
         pad_index: ``(Ne,)``, the physical index that feeds each extended point.
         cut_index: ``(N,)``, the extended index of each physical point.
     """
 
-    def __init__(self, n: tuple[int, int], h: tuple[float, float], pml: int = 20,
+    def __init__(self, n: tuple[int, ...], h: tuple[float, ...], pml: int = 20,
                  top: int | None = None, bottom: int | None = None,
-                 left: int | None = None, right: int | None = None) -> None:
-        nz, nx = (int(v) for v in n)
-        sides = [pml if s is None else int(s) for s in (top, bottom, left, right)]
-        if nz < 1 or nx < 1 or min(sides) < 0 or min(h) <= 0:
+                 left: int | None = None, right: int | None = None,
+                 front: int | None = None, back: int | None = None) -> None:
+        n = tuple(int(v) for v in n)
+        if len(n) not in (2, 3) or len(h) != len(n):
+            raise ValueError(f"n and h must both have 2 or 3 entries; got n={n!r}, h={h!r}")
+        sides = [pml if s is None else int(s) for s in (top, bottom, left, right, front, back)]
+        self.ndim = len(n)
+        self.layers = tuple((sides[2 * a], sides[2 * a + 1]) for a in range(self.ndim))
+        if min(n) < 1 or min(sides[:2 * self.ndim]) < 0 or min(h) <= 0:
             raise ValueError(f"need positive sizes and spacings and layers >= 0; got n={n!r}, "
-                             f"h={h!r}, layers={sides!r}")
-        self.top, self.bottom, self.left, self.right = sides
-        self.n = (nz, nx)
-        self.ne = (nz + self.top + self.bottom, nx + self.left + self.right)
-        self.h = (float(h[0]), float(h[1]))
-        nze, nxe = self.ne
-        iz = np.clip(np.arange(nze) - self.top, 0, nz - 1)
-        ix = np.clip(np.arange(nxe) - self.left, 0, nx - 1)
-        self.pad_index = (ix[:, None] * nz + iz[None, :]).ravel()
-        jz = np.arange(nz) + self.top
-        jx = np.arange(nx) + self.left
-        self.cut_index = (jx[:, None] * nze + jz[None, :]).ravel()
+                             f"h={h!r}, layers={self.layers!r}")
+        self.n = n
+        self.ne = tuple(k + a + b for k, (a, b) in zip(n, self.layers))
+        self.h = tuple(float(v) for v in h)
+        feed = [np.clip(np.arange(ke) - a, 0, k - 1)
+                for ke, k, (a, _) in zip(self.ne, n, self.layers)]
+        self.pad_index = np.ravel_multi_index(np.meshgrid(*feed, indexing="ij"), n,
+                                              order="F").ravel(order="F")
+        inner = [np.arange(k) + a for k, (a, _) in zip(n, self.layers)]
+        self.cut_index = np.ravel_multi_index(np.meshgrid(*inner, indexing="ij"), self.ne,
+                                              order="F").ravel(order="F")
+
+    @property
+    def top(self) -> int:
+        return self.layers[0][0]
+
+    @property
+    def left(self) -> int:
+        return self.layers[1][0]
 
     @property
     def size(self) -> int:
-        """Physical points, ``nz * nx``."""
-        return self.n[0] * self.n[1]
+        """Physical points, ``N``."""
+        return int(np.prod(self.n))
 
     @property
     def size_extended(self) -> int:
         """Extended points, ``Ne``."""
-        return self.ne[0] * self.ne[1]
+        return int(np.prod(self.ne))
 
     def __repr__(self) -> str:
-        return (f"PMLGrid({self.n[0]}x{self.n[1]} -> {self.ne[0]}x{self.ne[1]}, "
-                f"h={self.h}, layers=(top {self.top}, bottom {self.bottom}, left "
-                f"{self.left}, right {self.right}))")
+        shape = lambda s: "x".join(str(v) for v in s)
+        return (f"PMLGrid({shape(self.n)} -> {shape(self.ne)}, h={self.h}, "
+                f"layers={self.layers})")
 
-    @staticmethod
-    def flat(field: np.ndarray) -> np.ndarray:
-        """``(..., nz, nx)`` to ``(..., nz * nx)``, ``z`` fastest."""
+    def flat(self, field: np.ndarray) -> np.ndarray:
+        """``(..., *n)`` to ``(..., N)``, ``z`` fastest."""
         field = np.asarray(field)
-        return np.swapaxes(field, -1, -2).reshape(field.shape[:-2] + (-1,))
+        d = self.ndim
+        moved = np.moveaxis(field, range(-d, 0), range(-1, -d - 1, -1))
+        return moved.reshape(field.shape[:-d] + (-1,))
 
     def unflat(self, v: np.ndarray, extended: bool = False) -> np.ndarray:
-        """``(..., N)`` or ``(..., Ne)`` to ``(..., nz, nx)``."""
-        nz, nx = self.ne if extended else self.n
+        """``(..., N)`` or ``(..., Ne)`` to ``(..., *n)`` (or ``(..., *ne)``)."""
+        shape = self.ne if extended else self.n
         v = np.asarray(v)
-        return np.swapaxes(v.reshape(v.shape[:-1] + (nx, nz)), -1, -2)
+        d = self.ndim
+        out = v.reshape(v.shape[:-1] + tuple(reversed(shape)))
+        return np.moveaxis(out, range(-d, 0), range(-1, -d - 1, -1))
 
     def pad(self, m: np.ndarray) -> np.ndarray:
         """Physical ``(..., N)`` to extended ``(..., Ne)`` by edge replication."""
@@ -88,6 +109,6 @@ class PMLGrid:
         np.add.at(out, (..., self.pad_index), me)
         return out
 
-    def axes(self) -> tuple[np.ndarray, np.ndarray]:
-        """Physical coordinates ``(z, x)`` in metres from the first grid point."""
-        return (np.arange(self.n[0]) * self.h[0], np.arange(self.n[1]) * self.h[1])
+    def axes(self) -> tuple[np.ndarray, ...]:
+        """Physical coordinates per axis, in metres from the first grid point."""
+        return tuple(np.arange(k) * s for k, s in zip(self.n, self.h))

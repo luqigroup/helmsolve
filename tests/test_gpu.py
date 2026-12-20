@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import torch
 
-from helmsolve import Helmholtz2D, PMLGrid, optimal_stencil, points_per_wavelength
+from helmsolve import Helmholtz, PMLGrid, optimal_stencil, points_per_wavelength
 from helmsolve.acquisition import transmission_geometry
 from helmsolve.models import gaussian_lens, slowness
 
@@ -23,13 +23,15 @@ def _cudss_available() -> bool:
 
 
 @pytest.mark.skipif(not _cudss_available(), reason="needs a GPU and cuDSS")
-def test_gpu_matches_cpu():
-    grid = PMLGrid((40, 48), (25.0, 25.0), pml=8)
-    v = gaussian_lens((40, 48), 25.0, width_x=0.125, width_z=0.25)
-    st = optimal_stencil(*points_per_wavelength(v.min(), v.max(), 25.0, 3.0, 5.0))
-    geometry = transmission_geometry(grid, n_sources=7)
-    cpu = Helmholtz2D(grid, [3.0, 5.0], *geometry, st)
-    gpu = Helmholtz2D(grid, [3.0, 5.0], *geometry, st, solver="cudss")
+@pytest.mark.parametrize("n,h,n_sources", [((40, 48), 25.0, 7), ((12, 14, 13), 50.0, 3)],
+                         ids=["2d", "3d"])
+def test_gpu_matches_cpu(n, h, n_sources):
+    grid = PMLGrid(n, (h,) * len(n), pml=6)
+    v = gaussian_lens(n, h, width_x=0.125, width_z=0.25)
+    st = optimal_stencil(*points_per_wavelength(v.min(), v.max(), h, 3.0, 5.0), ndim=len(n))
+    geometry = transmission_geometry(grid, n_sources)
+    cpu = Helmholtz(grid, [3.0, 5.0], *geometry, st)
+    gpu = Helmholtz(grid, [3.0, 5.0], *geometry, st, solver="cudss")
     m = grid.pad(grid.flat(slowness(v)))
     obs = cpu.data(m)[0]
     rng = np.random.default_rng(0)
