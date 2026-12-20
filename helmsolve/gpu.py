@@ -1,13 +1,8 @@
-"""The data, the fused misfit and gradient, and the adjoint product of
-:class:`~helmsolve.Helmholtz` on the GPU (``solver="cudss"``): every step on the device,
-in double precision.
-
-Per sample and frequency: the matrix values ``DEL + (omega^2 c m)[row] B`` on the fixed
-pattern, a cuDSS factorization of ``A`` and one solve of all sources' right-hand sides, the
-data ``R U``, the residual, a factorization of ``A^H`` (same pattern, permuted conjugate
-values) and one solve of the adjoint right-hand sides, and the contraction of
-:mod:`helmsolve.operator`. Samples run one after another on one planned solver (batching
-several models in one cuDSS call gave no speed-up on a 240 x 240 grid).
+"""The kernels of :class:`~helmsolve.Helmholtz` on one GPU (torch and cuDSS), the same steps
+as :mod:`helmsolve.cpu` with every array on the device: the matrix values ``DEL + (omega^2
+c m)[row] B`` on the fixed pattern, a cuDSS factorization into a slot, the solves, the
+sources, sampling at the receivers and its transpose, and the gradient's contraction. The
+vectors stay in the grid's order (cuDSS orders the unknowns itself).
 """
 
 from __future__ import annotations
@@ -17,101 +12,132 @@ import warnings
 import numpy as np
 import torch
 
-from helmsolve.solvers.cudss import CudssSystem
+from helmsolve.assembly import transpose_permutation
+from helmsolve.solvers.cudss import Cudss
+
+_TORCH = {np.dtype(np.complex64): torch.complex64, np.dtype(np.complex128): torch.complex128}
 
 
-def _csr(mat, device):
-    mat = mat.tocsr()
-    return torch.sparse_csr_tensor(torch.from_numpy(mat.indptr.astype(np.int64)),
-                                   torch.from_numpy(mat.indices.astype(np.int64)),
-                                   torch.from_numpy(mat.data.astype(complex)),
-                                   size=mat.shape).to(device)
+def _csr(indptr, indices, data, shape, device, dtype) -> torch.Tensor:
+    return torch.sparse_csr_tensor(torch.from_numpy(np.asarray(indptr, np.int64)),
+                                   torch.from_numpy(np.asarray(indices, np.int64)),
+                                   torch.from_numpy(np.asarray(data)).to(dtype),
+                                   size=shape).to(device)
 
 
-class GpuMisfit:
-    """Device copies of an operator's matrices and one :class:`CudssSystem`."""
+class GpuBackend:
+    """``op``'s arrays on ``device`` for cuDSS."""
 
     def __init__(self, op, device="cuda") -> None:
         warnings.filterwarnings("ignore", message="Sparse CSR tensor support is in beta")
-        dev = torch.device(device)
-        self.device, self.data_shape = dev, op.data_shape
+        dev = self.device = torch.device(device)
         first = op.mats[0]
-        self.system = CudssSystem(first.indptr, first.indices, op.data_shape[2], dev)
+        self.complex, self.work = (_TORCH[np.dtype(t)] for t in op.dtypes)
+        self.real = torch.empty(0, dtype=self.complex).real.dtype
+        self.solver = Cudss(first, op.block, dev, op.gpu_memory == "hybrid")
+        self.indptr = torch.from_numpy(first.indptr.astype(np.int64)).to(dev)
+        self.indices = torch.from_numpy(first.indices.astype(np.int64)).to(dev)
         self.rows = torch.from_numpy(first.rows).to(dev)
-        self.mass = torch.from_numpy(first.mass_values).to(dev)
-        self.B = torch.sparse_csr_tensor(torch.from_numpy(first.indptr.astype(np.int64)),
-                                         torch.from_numpy(first.indices.astype(np.int64)),
-                                         torch.from_numpy(first.mass_values.astype(complex)),
-                                         size=first.shape).to(dev)
-        self.R = _csr(op.R, dev)
-        self.RT = _csr(op.R.T, dev)
-        self.lap = [torch.from_numpy(mt.del_values).to(dev) for mt in op.mats]
-        self.cw = [torch.from_numpy(mt.omega2 * mt.c).to(dev) for mt in op.mats]
-        self.S = torch.from_numpy(op.S).to(dev)
+        self.perm = torch.from_numpy(transpose_permutation(first.indptr, first.indices)).to(dev)
+        self.mass = torch.from_numpy(first.mass_values).to(dev, self.real)
+        self.lap = [torch.from_numpy(mt.del_values).to(dev, self.complex) for mt in op.mats]
+        self.cw = [torch.from_numpy(mt.omega2 * mt.c).to(dev, self.complex) for mt in op.mats]
+        self.B = _csr(first.indptr, first.indices, first.mass_values, first.shape, dev,
+                      self.complex)
+        self.R = _csr(op.R.indptr, op.R.indices, op.R.data, op.R.shape, dev, self.complex)
+        RT = op.R.T.tocsr()
+        self.RT = _csr(RT.indptr, RT.indices, RT.data, RT.shape, dev, self.complex)
+        S = op.inject.tocsc()
+        self.s_ptr = S.indptr
+        self.s_rows = torch.from_numpy(S.indices.astype(np.int64)).to(dev)
+        self.s_cols = torch.from_numpy(np.repeat(np.arange(S.shape[1]), np.diff(S.indptr))).to(dev)
+        self.s_vals = torch.from_numpy(S.data).to(dev, self.complex)
         self.weights = [float(w) for w in op.weights]
+        self.n, self.shape = first.shape[0], first.shape
 
-    def _values(self, f: int, m: torch.Tensor) -> torch.Tensor:
+    def values(self, f: int, m: torch.Tensor) -> torch.Tensor:
         return self.lap[f] + (self.cw[f] * m)[self.rows] * self.mass
 
-    def _forward(self, f: int, m: torch.Tensor):
-        vals = self._values(f, m)
-        u = self.system.solve(vals, self.S).mul_(self.weights[f])
-        return vals, u, self.R @ u
+    def factorize(self, values: torch.Tensor, slot) -> None:
+        self.solver.factorize(values, self.work, slot)
 
-    def _contract(self, f: int, lam: torch.Tensor, u: torch.Tensor) -> torch.Tensor:
+    def release(self, slot) -> None:
+        self.solver.release(slot)
+
+    def operator(self, values: torch.Tensor):
+        """``(x, adjoint) -> A x`` or ``A^H x``."""
+        A = torch.sparse_csr_tensor(self.indptr, self.indices, values, size=self.shape)
+        AH = []
+
+        def apply(x, adjoint=False):
+            if not adjoint:
+                return A @ x
+            if not AH:
+                AH.append(torch.sparse_csr_tensor(self.indptr, self.indices,
+                                                  values[self.perm].conj(), size=self.shape))
+            return AH[0] @ x
+        return apply
+
+    def solve(self, slot, rhs: torch.Tensor, adjoint: bool = False) -> torch.Tensor:
+        return slot.factor.solve(rhs.to(self.work), adjoint).to(self.complex)
+
+    def sources(self, f: int, cols: slice) -> torch.Tensor:
+        """``w(f) S[:, cols]``, dense ``(Ne, j)``."""
+        a, b = self.s_ptr[cols.start], self.s_ptr[cols.stop]
+        out = torch.zeros(self.n, cols.stop - cols.start, dtype=self.complex,
+                          device=self.device)
+        out[self.s_rows[a:b], self.s_cols[a:b] - cols.start] = self.s_vals[a:b]
+        return out.mul_(self.weights[f])
+
+    def record(self, u: torch.Tensor) -> torch.Tensor:
+        return self.R @ u
+
+    def spread(self, r: torch.Tensor) -> torch.Tensor:
+        return self.RT @ r.to(self.complex)
+
+    def contract(self, f: int, lam: torch.Tensor, u: torch.Tensor) -> torch.Tensor:
         """``-Re omega^2 c sum_s conj(lam) (B u)`` ``(Ne,)``."""
         return -(torch.einsum("ij,ij->i", lam.conj(), self.B @ u) * self.cw[f]).real
 
-    def wavefields(self, m: np.ndarray, f: int) -> torch.Tensor:
-        """``(Ne, n_src)`` wavefields at one model and frequency index."""
-        return self._forward(f, torch.from_numpy(m).to(self.device))[1]
+    def linear_source(self, f: int, u: torch.Tensor, dm: torch.Tensor) -> torch.Tensor:
+        """``-dA[dm] u = -omega^2 c (B u) dm``."""
+        return -(self.cw[f] * dm)[:, None] * (self.B @ u)
 
-    def data(self, m: np.ndarray, fields: bool = False):
-        out = np.empty((m.shape[0],) + self.data_shape, complex)
-        kept = {}
-        for b in range(m.shape[0]):
-            mt = torch.from_numpy(m[b]).to(self.device)
-            for f in range(len(self.lap)):
-                _, u, d = self._forward(f, mt)
-                out[b, f] = d.cpu().numpy()
-                if fields:
-                    kept[b, f] = u
-        return (out, kept) if fields else out
+    def model(self, m: np.ndarray) -> torch.Tensor:
+        """A model-sized vector on the device."""
+        return torch.from_numpy(np.asarray(m, np.float64)).to(self.device, self.real)
 
-    def misfit(self, m: np.ndarray, obs: np.ndarray, sd: np.ndarray, grad: bool):
-        B = m.shape[0]
-        obs_t = torch.from_numpy(np.array(obs, complex)).to(self.device)
-        sd_t = torch.from_numpy(np.array(sd, float)).to(self.device)
-        values, data = np.zeros(B), np.empty((B,) + self.data_shape, complex)
-        grads = np.zeros(m.shape) if grad else None
-        for b in range(B):
-            mt = torch.from_numpy(m[b]).to(self.device)
-            g = torch.zeros_like(mt) if grad else None
-            for f in range(len(self.lap)):
-                vals, u, d = self._forward(f, mt)
-                res = (d - obs_t[f]) / sd_t[f]
-                values[b] += 0.5 * float((res.real ** 2 + res.imag ** 2).sum())
-                data[b, f] = d.cpu().numpy()
-                if grad:
-                    lam = self.system.solve_adjoint(vals, self.RT @ (res / sd_t[f]))
-                    g += self._contract(f, lam, u)
-            if grad:
-                grads[b] = g.cpu().numpy()
-        return values, grads, data
+    prepare = model
 
-    def vjp(self, m: np.ndarray, V: np.ndarray, fields: dict | None = None) -> np.ndarray:
-        """``J^T V`` for the complex cotangent ``V`` ``(B, *data_shape)``; ``fields`` from
-        :meth:`data` saves the forward solves."""
-        out = np.zeros(m.shape)
-        for b in range(m.shape[0]):
-            mt = torch.from_numpy(m[b]).to(self.device)
-            g = torch.zeros_like(mt)
-            for f in range(len(self.lap)):
-                if fields is None:
-                    vals, u, _ = self._forward(f, mt)
-                else:
-                    vals, u = self._values(f, mt), fields[b, f]
-                rhs = torch.from_numpy(np.array(V[b, f], complex)).to(self.device)
-                g += self._contract(f, self.system.solve_adjoint(vals, self.RT @ rhs), u)
-            out[b] = g.cpu().numpy()
-        return out
+    def adopt(self, x: torch.Tensor) -> torch.Tensor:
+        """A kept wavefield, on this device."""
+        return x.to(self.device)
+
+    def array(self, x) -> torch.Tensor:
+        return torch.from_numpy(np.array(x)).to(self.device, self.complex)
+
+    def zeros(self) -> torch.Tensor:
+        return torch.zeros(self.n, dtype=torch.float64, device=self.device)
+
+    @staticmethod
+    def norm(x) -> float:
+        return float(torch.linalg.vector_norm(x))
+
+    @staticmethod
+    def sumsq(x) -> float:
+        return float((x.real.double() ** 2 + x.imag.double() ** 2).sum())
+
+    @staticmethod
+    def concat(blocks: list) -> torch.Tensor:
+        return blocks[0] if len(blocks) == 1 else torch.cat(blocks, dim=1)
+
+    @staticmethod
+    def out(x: torch.Tensor) -> np.ndarray:
+        return x.cpu().numpy()
+
+    @staticmethod
+    def host(x: torch.Tensor) -> np.ndarray:
+        return x.cpu().numpy()
+
+    def close(self) -> None:
+        self.solver.close()

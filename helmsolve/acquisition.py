@@ -39,11 +39,11 @@ def _weights(pos: float, n: int, radius: int, beta: float):
     return idx[keep], w[keep] / w[keep].sum()
 
 
-def placement(grid: PMLGrid, *coords: np.ndarray, radius: int = HICKS_RADIUS,
-              beta: float = HICKS_BETA) -> sp.csc_matrix:
+def placement(grid: PMLGrid, z: np.ndarray, x: np.ndarray, y: np.ndarray | None = None,
+              radius: int = HICKS_RADIUS, beta: float = HICKS_BETA) -> sp.csc_matrix:
     """``Ne x k`` matrix spreading the points ``(z[j], x[j])`` (or ``(z[j], x[j],
     y[j])``), in metres, onto the extended grid."""
-    coords = [np.atleast_1d(np.asarray(c, float)) for c in coords]
+    coords = [np.atleast_1d(np.asarray(c, float)) for c in (z, x, y) if c is not None]
     if len(coords) != grid.ndim or any(c.shape != coords[0].shape or c.ndim != 1
                                        for c in coords):
         raise ValueError(f"need {grid.ndim} 1-D coordinate arrays of one length; got "

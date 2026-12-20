@@ -44,8 +44,12 @@ def test_green_function_3d():
     c = n // 2
     b = np.zeros(grid.size_extended, complex)
     b[grid.cut_index[c + n * c + n * n * c]] = 1.0
-    lu = superlu.factorize(H, H.values(np.full(grid.size_extended, 0.25)))
-    u = grid.unflat(grid.cut(lu.solve(b)))
+    lu = superlu.SuperLU(H)
+    x = superlu.SuperLUFactor(lu.matrix(H.values(np.full(grid.size_extended, 0.25)),
+                                        complex)).solve(b[lu.order])
+    u = np.empty_like(x)
+    u[lu.order] = x
+    u = grid.unflat(grid.cut(u))
     z, x, y = grid.axes()
     r = np.sqrt((z[:, None, None] - z[c]) ** 2 + (x[None, :, None] - x[c]) ** 2
                 + (y[None, None, :] - y[c]) ** 2)
@@ -65,20 +69,29 @@ def test_stencil_3d():
     assert np.abs(standard_stencil(3).phase_error(g, dirs)).max() > 0.1
 
 
-SMALL = {2: dict(n=(40, 48), h=25.0, pml=8, n_sources=7, receiver_stride=1),
-         3: dict(n=(10, 12, 11), h=50.0, pml=4, n_sources=2, receiver_stride=3)}
-
-
-@pytest.fixture(scope="module", params=[2, 3], ids=["2d", "3d"])
-def small_op(request):
-    c = SMALL[request.param]
-    grid = PMLGrid(c["n"], (c["h"],) * len(c["n"]), pml=c["pml"])
-    v = gaussian_lens(c["n"], c["h"], width_x=0.125, width_z=0.25)
-    st = optimal_stencil(*points_per_wavelength(v.min(), v.max(), c["h"], 3.0, 5.0),
-                         ndim=grid.ndim)
-    geometry = transmission_geometry(grid, c["n_sources"], c["receiver_stride"])
-    op = Helmholtz(grid, [3.0, 5.0], *geometry, st, workers=2)
+def small_problem(name: str, **kwargs):
+    """A small lens problem: ``"2d"``, ``"3d"``, or ``"3d-aniso"`` (unequal spacings and
+    layer widths, a source between nodes); returns ``(op, m)``."""
+    if name == "2d":
+        grid, n_src, stride = PMLGrid((40, 48), (25.0, 25.0), pml=8), 7, 1
+    elif name == "3d":
+        grid, n_src, stride = PMLGrid((10, 12, 11), (50.0, 50.0, 50.0), pml=4), 2, 3
+    else:
+        grid = PMLGrid((11, 10, 12), (40.0, 50.0, 60.0), pml=4, top=3, bottom=5, front=2)
+        n_src, stride = 2, 3
+    v = gaussian_lens(grid.n, min(grid.h), width_x=0.125, width_z=0.25)
+    st = optimal_stencil(v.min() / (5.0 * max(grid.h)) * 1000, v.max() / (3.0 * min(grid.h))
+                         * 1000, ndim=grid.ndim)
+    src, rec = transmission_geometry(grid, n_src, stride)
+    if name == "3d-aniso":
+        src = (src[0] + 17.0, src[1] + 11.0, src[2] - 7.0)
+    op = Helmholtz(grid, [3.0, 5.0], src, rec, st, **kwargs)
     return op, grid.pad(grid.flat(slowness(v)))
+
+
+@pytest.fixture(scope="module", params=["2d", "3d", "3d-aniso"])
+def small_op(request):
+    return small_problem(request.param, workers=2, precision="double")
 
 
 def test_adjoint_identity(small_op):

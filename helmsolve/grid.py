@@ -56,13 +56,17 @@ class PMLGrid:
         self.cut_index = np.ravel_multi_index(np.meshgrid(*inner, indexing="ij"), self.ne,
                                               order="F").ravel(order="F")
 
-    @property
-    def top(self) -> int:
-        return self.layers[0][0]
+    def _side(self, axis: int, far: int) -> int:
+        if axis >= self.ndim:
+            raise AttributeError(f"a {self.ndim}-D grid has no {AXES[axis]} axis")
+        return self.layers[axis][far]
 
-    @property
-    def left(self) -> int:
-        return self.layers[1][0]
+    top = property(lambda self: self._side(0, 0))
+    bottom = property(lambda self: self._side(0, 1))
+    left = property(lambda self: self._side(1, 0))
+    right = property(lambda self: self._side(1, 1))
+    front = property(lambda self: self._side(2, 0))
+    back = property(lambda self: self._side(2, 1))
 
     @property
     def size(self) -> int:

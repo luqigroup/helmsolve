@@ -10,6 +10,7 @@
     "width_y": 0.2,
     "contrast": 0.6,
     "background": 2.0,
+    "precision": "single",
     "solver": "cudss",
     "seed": 0,
     "gpu_id": 0,

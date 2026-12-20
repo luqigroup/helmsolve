@@ -61,6 +61,11 @@ class Stencil:
             if abs(sum(w) - 1.0) > 1e-8:
                 raise ValueError(f"the {name} weights must sum to 1; got {sum(w)!r}")
 
+    @classmethod
+    def from_2d(cls, b: float, c: float, d: float, e: float) -> Stencil:
+        """The 2-D stencil from the weights ``(b, c, d, e)`` of Chen et al. (2013)."""
+        return cls((b, 1.0 - b), (c, d, e))
+
     @property
     def ndim(self) -> int:
         return len(self.lap)
@@ -92,7 +97,9 @@ class Stencil:
 
     def phase_error(self, g: np.ndarray, directions: np.ndarray) -> np.ndarray:
         """Relative error of the numerical phase velocity, ``k / k_h - 1``, at ``G`` points
-        per wavelength ``g`` ``(m,)`` and unit ``directions`` ``(p, d)``: ``(m, p)``."""
+        per wavelength ``g`` ``(m,)`` and unit ``directions`` ``(p, d)``: ``(m, p)``. The
+        numerical wavenumber is sought in ``[k / 2, 3 k / 2]``; where it lies outside (only
+        at about three points per wavelength or fewer) the error is ``nan``."""
         k = (2 * math.pi / np.atleast_1d(np.asarray(g, float)))[:, None]
         dirs = np.asarray(directions, float)[None, :, :]
         lo = np.broadcast_to(0.5 * k, (k.shape[0], dirs.shape[1])).copy()
@@ -102,7 +109,9 @@ class Stencil:
             lsym, msym = self.symbols(mid[..., None] * dirs)
             short = lsym + k ** 2 * msym > 0
             lo, hi = np.where(short, mid, lo), np.where(short, hi, mid)
-        return k / (0.5 * (lo + hi)) - 1.0
+        kh = 0.5 * (lo + hi)
+        bracketed = (kh > 0.5 * k * (1 + 1e-9)) & (kh < 1.5 * k * (1 - 1e-9))
+        return np.where(bracketed, k / kh - 1.0, np.nan)
 
 
 def _elementary(p: np.ndarray, k: int) -> np.ndarray:
@@ -151,8 +160,8 @@ def directions(ndim: int, n_theta: int, n_phi: int | None = None) -> np.ndarray:
     return np.stack([np.cos(f), np.sin(f) * np.cos(t), np.sin(f) * np.sin(t)], -1).reshape(-1, 3)
 
 
-def optimal_stencil(g_min: float, g_max: float, ndim: int = 2, n_theta: int | None = None,
-                    n_density: int | None = None) -> Stencil:
+def optimal_stencil(g_min: float, g_max: float, n_theta: int | None = None,
+                    n_density: int | None = None, *, ndim: int = 2) -> Stencil:
     """The stencil fitted over ``G`` in ``[g_min, g_max]`` (module docstring). In 2-D a
     single ``G`` samples 500 angles, a range 10 angles by 100 values of ``1 / G`` (the Julia
     reference's choices); in 3-D a single ``G`` samples 40 by 40 directions, a range 10 by

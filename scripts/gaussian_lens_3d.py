@@ -42,7 +42,7 @@ class GaussianLens3D:
         source = ([0.0], [c], [c])
         receiver = ([(a.n - 2) * g.h[0]], [c], [c])
         op = Helmholtz(g, [a.frequency], source, receiver, st, f_peak=a.f_peak,
-                       solver=a.solver)
+                       solver=a.solver, precision=a.precision, device=f"cuda:{a.gpu_id}")
         t0 = time.perf_counter()
         u = op.wavefields(g.pad(g.flat(slowness(self.v))))[:, 0]
         print(f"{g.size_extended} unknowns, {time.perf_counter() - t0:.1f} s")
@@ -73,8 +73,8 @@ class GaussianLens3D:
             ax[i].imshow(field, cmap=WAVE_CMAP, vmin=-lim, vmax=lim, extent=[0, km, km, 0])
             if vel.min() < cut:
                 ax[i].contour(coords, coords, vel, levels=[cut], colors=SOURCE, linewidths=0.8)
-            ax[i].set(xlabel=xl, ylabel=yl, title=title, xticks=[0, 0.5, 1],
-                      yticks=[0, 0.5, 1])
+            ax[i].set(xlabel=xl, ylabel=yl, xticks=[0, 0.5, 1], yticks=[0, 0.5, 1])
+            ax[i].set_title(title, pad=8)       # clear of the source marker on the edge
             if i < 2:
                 ax[i].plot(((a.n - 1) / 2 + 0.5) * g.h[0] / 1e3, 0, "*", color=SOURCE, ms=6,
                            clip_on=False)

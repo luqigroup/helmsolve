@@ -11,6 +11,7 @@
     "noise_rel": 1e-05,
     "background": 2.0,
     "iterations": 60,
+    "precision": "single",
     "solver": "superlu",
     "seed": 20260727,
     "gpu_id": -1,

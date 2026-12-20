@@ -48,7 +48,8 @@ class GaussianLens:
     def train(self):
         a, g = self.args, self.grid
         self.ops = [Helmholtz(g, [f], self.sources, self.receivers, self.stencil,
-                              f_peak=a.f_peak, solver=a.solver) for f in a.frequencies]
+                              f_peak=a.f_peak, solver=a.solver, precision=a.precision,
+                              device=f"cuda:{max(a.gpu_id, 0)}") for f in a.frequencies]
         rng = np.random.default_rng(a.seed)
         bounds = [(0.95 * self.m_true.min(), 1.2 * self.m_true.max())] * g.size
         m = np.full(g.size, 1.0 / a.background ** 2)
@@ -71,6 +72,8 @@ class GaussianLens:
                   f"(noise level {observed.size}), {res.nit} iterations")
         k = int(np.argmin(np.abs(np.asarray(a.frequencies) - 4.0)))
         field = self.ops[k].wavefields(g.pad(self.m_true))[:, a.n_sources // 2]
+        for op in self.ops:
+            op.close()
         np.savez(self.path, m=m, wavefield=g.cut(field))
 
     def load_checkpoint(self):
@@ -116,7 +119,8 @@ class GaussianLens:
             grid[k].set(xlabel="x (km)", xticks=ticks if k else ticks[:-1], yticks=ticks)
             grid[k].axvline(x[a.nx // 2] / 1e3, color="w", lw=0.6, ls=":")
         grid[0].set_ylabel("z (km)")
-        colorbar(fig, im, "velocity (km/s)", cax=grid.cbar_axes[0], ticks=[1.4, 1.6, 1.8, 2.0])
+        colorbar(fig, im, "velocity (km/s)", cax=grid.cbar_axes[0], ticks=[1.4, 1.6, 1.8, 2.0],
+                 extend="max" if recovered.max() > vmax else "neither")
         pos = grid[0].get_position()
         axp = fig.add_axes((0.8, pos.y0, 0.17, pos.height))
         axp.plot(self.v_true[:, a.nx // 2], z / 1e3, color="k", label="true")
@@ -124,7 +128,9 @@ class GaussianLens:
         axp.set(xlabel="velocity (km/s)", ylim=(a.nz * hz / 1e3, 0), yticks=ticks,
                 xticks=[1.4, 1.7, 2.0], xlim=(1.35, 2.05))
         axp.set_title(f"x = {x[a.nx // 2] / 1e3:.0f} km")
-        axp.legend(loc="upper left", borderaxespad=0.1)
+        for k, (label, color) in enumerate((("true", "k"), ("recovered", RECOVERED))):
+            axp.text(0.04, 0.98 - 0.09 * k, label, color=color, transform=axp.transAxes,
+                     va="top", fontsize=7)        # named in place: a legend's handles overlap
         save(fig, os.path.join(plotsdir(a.experiment), "inversion.png"))
 
 

@@ -8,7 +8,9 @@ from helmsolve.models import gaussian_lens, slowness, velocity
 from helmsolve.operator import Helmholtz
 from helmsolve.stencil import Stencil, optimal_stencil, points_per_wavelength, standard_stencil
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
+
+Helmholtz2D = Helmholtz  # the name before 0.2.0
 
 __all__ = ["Helmholtz", "HelmholtzMatrix", "PMLGrid", "Stencil", "gaussian_lens",
            "optimal_stencil", "placement", "points_per_wavelength", "ricker_spectrum",

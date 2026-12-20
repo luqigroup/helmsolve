@@ -17,7 +17,9 @@ Only ``diag(m)`` depends on the model, so :class:`HelmholtzMatrix` stores ``DEL`
 on one sparsity pattern (CSR, their union) and forms ``A(m)``'s values as ``DEL + (omega^2 c
 m)[row] B``, ``O(nnz)`` with no new pattern; ``A`` is not symmetric inside the layers, but
 its pattern is, so ``A^T`` and ``A^H`` live on the same pattern with the values permuted by
-:attr:`HelmholtzMatrix.transpose` (and conjugated).
+:attr:`HelmholtzMatrix.transpose` (and conjugated). Only ``DEL`` and ``C`` depend on the
+frequency: the matrices of further frequencies are built with ``shared=`` the first, and
+keep its pattern, mass and permutations (one copy in memory).
 """
 
 from __future__ import annotations
@@ -101,7 +103,8 @@ class HelmholtzMatrix:
     """
 
     def __init__(self, grid: PMLGrid, stencil: Stencil, freq: float,
-                 a0: float = PML_A0, f0: float = PML_F0) -> None:
+                 a0: float = PML_A0, f0: float = PML_F0,
+                 shared: HelmholtzMatrix | None = None) -> None:
         if freq <= 0:
             raise ValueError(f"frequency must be positive; got {freq!r}")
         if stencil.ndim != grid.ndim:
@@ -126,13 +129,23 @@ class HelmholtzMatrix:
                 factors.insert(a, None)
                 lap = lap + w * _kron([second[b] if o is None else _target_diagonal(gam[b], o)
                                        for b, o in enumerate(factors)])
+        self.c = _kron_vector(gam)
+        self.shape = (n, n)
+        if shared is not None:
+            if shared.grid is not grid or shared.stencil != stencil:
+                raise ValueError("shared= must be a matrix of the same grid and stencil")
+            for name in ("indptr", "indices", "rows", "transpose", "mass_values"):
+                setattr(self, name, getattr(shared, name))
+            pattern = sp.csr_matrix((np.ones(self.indices.size), self.indices, self.indptr),
+                                    shape=self.shape)
+            self.del_values = _on_pattern(lap, pattern).astype(complex)
+            return
         mass = sp.csr_matrix((n, n))
         for offset in itertools.product((-1, 0, 1), repeat=d):
             k = sum(o != 0 for o in offset)
             w = stencil.mass[k] / (2 ** k * math.comb(d, k))
             if w != 0:
                 mass = mass + w * _kron([_shift(ne, o) for ne, o in zip(grid.ne, offset)])
-        self.c = _kron_vector(gam)
         pattern = (abs(lap) + abs(mass)).tocsr()
         pattern.sort_indices()
         self.indptr, self.indices = pattern.indptr, pattern.indices
@@ -140,7 +153,6 @@ class HelmholtzMatrix:
         self.transpose = transpose_permutation(self.indptr, self.indices)
         self.del_values = _on_pattern(lap, pattern).astype(complex)
         self.mass_values = _on_pattern(mass, pattern).real.astype(float)
-        self.shape = (n, n)
 
     @property
     def nnz(self) -> int:

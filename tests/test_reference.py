@@ -43,7 +43,7 @@ def test_sources_and_data(small):
     ref[r["S_row"], r["S_col"]] = r["S"]
     # the reference's Kaiser window uses a polynomial approximation of I0 (about 1e-7)
     assert np.abs(S - ref).max() <= 1e-6 * np.abs(ref).max()
-    op = Helmholtz(grid, [4.0], src, rec, st)
+    op = Helmholtz(grid, [4.0], src, rec, st, precision="double")
     d = op.data(grid.pad(grid.flat(slowness(v))))[0, 0]
     assert np.abs(d - r["d"]).max() <= 1e-6 * np.abs(r["d"]).max()
 
@@ -54,6 +54,6 @@ def test_lens_data():
     v = gaussian_lens()
     st = optimal_stencil(*points_per_wavelength(v.min(), v.max(), 10.0, 4.0, 4.0))
     assert np.allclose([st.b, st.c, st.d, st.e], r["stencil"], atol=1e-7)
-    op = Helmholtz(grid, [4.0], *transmission_geometry(grid), st)
+    op = Helmholtz(grid, [4.0], *transmission_geometry(grid), st, precision="double")
     d = op.data(grid.pad(grid.flat(slowness(v))))[0, 0]
     assert np.abs(d - r["d"]).max() <= 1e-9 * np.abs(r["d"]).max()

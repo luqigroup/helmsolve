@@ -1,6 +1,6 @@
 """Figure style shared by the example scripts, drawn at printed size (labels 8 pt, ticks
-and legends 7 pt): velocity in viridis, wavefields in grey, solvers in two fixed colours
-(the CPU blue, the GPU red), sources and the lens outline in orange, receivers in black. Each
+and legends 7 pt): velocity in viridis, wavefields in grey, solvers in three fixed colours
+(SuperLU blue, PARDISO green, the GPU red), sources and the lens outline in orange, receivers in black. Each
 figure is saved as a PNG and a vector PDF with no metadata."""
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from mpl_toolkits.axes_grid1 import make_axes_locatable
 
 VELOCITY_CMAP = "viridis"
 WAVE_CMAP = "Greys"
-CPU, GPU = "#1f4e9c", "#c0392b"
+CPU, GPU, PARDISO = "#1f4e9c", "#c0392b", "#2a9d8f"
 SOURCE, RECEIVER = "#e67e22", "k"
 RECOVERED = GPU
 
@@ -28,11 +28,12 @@ def apply_style() -> None:
     })
 
 
-def colorbar(fig, im, label: str, ax=None, cax=None, ticks=None) -> None:
-    """A thin bar beside ``ax`` (or in ``cax``), exactly as tall as the image."""
+def colorbar(fig, im, label: str, ax=None, cax=None, ticks=None, extend="neither") -> None:
+    """A thin bar beside ``ax`` (or in ``cax``), exactly as tall as the image; ``extend``
+    marks values beyond the color range."""
     if cax is None:
         cax = make_axes_locatable(ax).append_axes("right", size="4%", pad=0.05)
-    cb = fig.colorbar(im, cax=cax, ticks=ticks)
+    cb = fig.colorbar(im, cax=cax, ticks=ticks, extend=extend)
     cb.set_label(label)
     cb.outline.set_linewidth(0.6)
     cb.ax.tick_params(width=0.6)
