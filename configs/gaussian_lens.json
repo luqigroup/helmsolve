@@ -1,0 +1,19 @@
+{
+    "experiment_name": "gaussian_lens",
+    "nz": 200,
+    "nx": 200,
+    "spacing": 10.0,
+    "pml": 20,
+    "frequencies": "2.0,3.0,4.0,5.0,6.0",
+    "f_peak": 6.0,
+    "n_sources": 50,
+    "receiver_stride": 1,
+    "noise_rel": 1e-05,
+    "background": 2.0,
+    "iterations": 60,
+    "solver": "superlu",
+    "seed": 20260727,
+    "gpu_id": -1,
+    "phase": "train",
+    "upload": 0
+}

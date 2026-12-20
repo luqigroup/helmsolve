@@ -1,0 +1,14 @@
+{
+    "experiment_name": "benchmark",
+    "sizes": "100,200,300,400,600,800",
+    "frequency": 4.0,
+    "n_sources": 50,
+    "threads": "1,2,4,8",
+    "thread_size": 200,
+    "repeat": 3,
+    "julia_times": "docs/julia_times.json",
+    "seed": 0,
+    "gpu_id": 0,
+    "phase": "train",
+    "upload": 0
+}
