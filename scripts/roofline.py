@@ -85,6 +85,18 @@ def lens_matrix(n: int, a) -> tuple[HelmholtzMatrix, np.ndarray]:
     return mat, mat.values(grid.pad(grid.flat(slowness(v))))
 
 
+HOSTS = {"stokes-sapphirerapids": "Stokes node", "newton-v100": "Newton node"}
+
+
+def _gpu_name(name: str) -> str:
+    """``NVIDIA RTX 2000 Ada Generation`` as ``RTX 2000 Ada``, ``Tesla V100-PCIE-16GB`` as
+    ``V100 16 GB``."""
+    for a, b in (("NVIDIA ", ""), (" Generation", ""), ("Tesla ", ""), ("-PCIE-16GB", " 16 GB"),
+                 ("-PCIE-32GB", " 32 GB"), ("-SXM2-16GB", " 16 GB"), ("-SXM2-32GB", " 32 GB")):
+        name = name.replace(a, b)
+    return name
+
+
 def _solve_point(nnz_lu, n, k, t):
     flops, bytes_ = 8.0 * nnz_lu * k, 8.0 * nnz_lu + 16.0 * n * k
     return dict(gflops=flops / t / 1e9, intensity=flops / bytes_, seconds=t)
@@ -195,32 +207,47 @@ class Roofline:
         self.results = [json.load(open(f)) for f in files]
 
     def visualize(self):
+        """CPUs on the top row, GPUs below, the legend in the spare panel."""
         apply_style()
-        panels = []
-        for r in self.results:
-            panels.append((f"{r['host']}, {r['cpu_threads']} CPU threads", r["cpu"], PARDISO))
-            if "gpu" in r:
-                name = r["gpu"]["name"].replace("NVIDIA ", "").replace(" Generation", "")
-                panels.append((f"{r['host']}, {name}", r["gpu"], GPU))
-        fig, axes = plt.subplots(1, len(panels), figsize=(2.2 * len(panels), 2.1),
-                                 layout="constrained", squeeze=False, sharey=True)
-        for ax, (title, d, color) in zip(axes[0], panels):
+        order = {"workstation": 0, "stokes-sapphirerapids": 1, "newton-v100": 2}
+        results = sorted(self.results, key=lambda r: (order.get(r["host"], 9), r["host"]))
+        cpus = [(f"{HOSTS.get(r['host'], r['host'])}, {r['cpu_threads']} CPU threads",
+                 r["cpu"], PARDISO) for r in results]
+        gpus = [(f"{HOSTS.get(r['host'], r['host'])}, {_gpu_name(r['gpu']['name'])}",
+                 r["gpu"], GPU) for r in results if "gpu" in r]
+        cols = max(len(cpus), len(gpus) + 1) if gpus else len(cpus)
+        rows = 2 if gpus else 1
+        fig, axes = plt.subplots(rows, cols, figsize=(2.2 * cols, 1.95 * rows),
+                                 layout="constrained", squeeze=False, sharex=True, sharey=True)
+        cells = [(axes[0, k], p) for k, p in enumerate(cpus)]
+        cells += [(axes[1, k], p) for k, p in enumerate(gpus)]
+        top = max(s["factor"]["intensity"] for _, (_, d, _) in cells for s in d["sizes"])
+        intensity = np.logspace(0, np.log10(3 * top), 200)
+        for ax, (title, d, color) in cells:
             pk = d["peaks"]
-            top = max(s["factor"]["intensity"] for s in d["sizes"])
-            intensity = np.logspace(0, np.log10(3 * top), 200)
             ax.loglog(intensity, np.minimum(pk["gflops"], pk["bandwidth"] * intensity), "k-",
                       lw=0.8)
             for kernel, marker in (("factor", "o"), ("solve", "^")):
                 pts = [s[kernel] for s in d["sizes"]]
                 ax.loglog([p["intensity"] for p in pts], [p["gflops"] for p in pts],
                           marker, color=color, ms=3.5, mfc="none" if kernel == "solve" else color)
-            ax.set(title=title, xlabel="flops per byte")
-        axes[0, 0].set_ylabel("GFLOP/s")
+            ax.set_title(title)
+            ax.set_xlabel("flops per byte")
+            ax.xaxis.set_tick_params(labelbottom=True)
+        for r in range(rows):
+            axes[r, 0].set_ylabel("GFLOP/s")
         handles = [Line2D([], [], color="k", lw=0.8, label="measured single-precision peaks"),
                    Line2D([], [], color="k", marker="o", ls="", ms=3.5, label="factorization"),
                    Line2D([], [], color="k", marker="^", ls="", ms=3.5, mfc="none",
                           label="solves, each size")]
-        fig.legend(handles=handles, loc="outside lower center", ncol=3)
+        spare = [axes[r, k] for r in range(rows) for k in range(cols)
+                 if (r == 0 and k >= len(cpus)) or (r == 1 and k >= len(gpus))]
+        for ax in spare:
+            ax.set_axis_off()
+        if spare:
+            spare[-1].legend(handles=handles, loc="center")
+        else:
+            fig.legend(handles=handles, loc="outside lower center", ncol=3)
         save(fig, os.path.join(plotsdir(self.args.experiment), "roofline.png"))
 
 
