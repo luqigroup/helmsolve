@@ -85,7 +85,7 @@ def lens_matrix(n: int, a) -> tuple[HelmholtzMatrix, np.ndarray]:
     return mat, mat.values(grid.pad(grid.flat(slowness(v))))
 
 
-HOSTS = {"stokes-sapphirerapids": "Stokes node", "newton-v100": "Newton node"}
+HOSTS = {"stokes-sapphirerapids": "Sapphire Rapids", "newton-v100": "GPU node"}
 
 
 def _gpu_name(name: str) -> str:
@@ -218,28 +218,31 @@ class Roofline:
         cols = max(len(cpus), len(gpus) + 1) if gpus else len(cpus)
         rows = 2 if gpus else 1
         fig, axes = plt.subplots(rows, cols, figsize=(2.2 * cols, 1.95 * rows),
-                                 layout="constrained", squeeze=False, sharex=True, sharey=True)
+                                 layout="constrained", squeeze=False, sharex=True, sharey="row")
         cells = [(axes[0, k], p) for k, p in enumerate(cpus)]
         cells += [(axes[1, k], p) for k, p in enumerate(gpus)]
         top = max(s["factor"]["intensity"] for _, (_, d, _) in cells for s in d["sizes"])
-        intensity = np.logspace(0, np.log10(3 * top), 200)
+        intensity = np.logspace(np.log10(5), np.log10(1.2 * top), 200)
         for ax, (title, d, color) in cells:
             pk = d["peaks"]
             ax.loglog(intensity, np.minimum(pk["gflops"], pk["bandwidth"] * intensity), "k-",
                       lw=0.8)
+            # one point per grid, joined in the order of size
             for kernel, marker in (("factor", "o"), ("solve", "^")):
                 pts = [s[kernel] for s in d["sizes"]]
                 ax.loglog([p["intensity"] for p in pts], [p["gflops"] for p in pts],
-                          marker, color=color, ms=3.5, mfc="none" if kernel == "solve" else color)
+                          marker + "-", color=color, ms=2.5, lw=0.6,
+                          mfc="none" if kernel == "solve" else color)
             ax.set_title(title)
             ax.set_xlabel("flops per byte")
             ax.xaxis.set_tick_params(labelbottom=True)
         for r in range(rows):
             axes[r, 0].set_ylabel("GFLOP/s")
         handles = [Line2D([], [], color="k", lw=0.8, label="measured single-precision peaks"),
-                   Line2D([], [], color="k", marker="o", ls="", ms=3.5, label="factorization"),
-                   Line2D([], [], color="k", marker="^", ls="", ms=3.5, mfc="none",
-                          label="solves, each size")]
+                   Line2D([], [], color="k", marker="o", lw=0.6, ms=2.5,
+                          label="factorization, one point per grid"),
+                   Line2D([], [], color="k", marker="^", lw=0.6, ms=2.5, mfc="none",
+                          label="solves, one point per grid")]
         spare = [axes[r, k] for r in range(rows) for k in range(cols)
                  if (r == 0 and k >= len(cpus)) or (r == 1 and k >= len(gpus))]
         for ax in spare:

@@ -134,19 +134,21 @@ precision stops below 512,000 unknowns and is seven times slower (the card's dou
 precision is slow); single precision reaches 681,472 unknowns, and with its factors in host
 memory 884,736.
 
-<p align="center"><img src="docs/figures/roofline.png" width="70%"></p>
+<p align="center"><img src="docs/figures/roofline.png" width="90%"></p>
 
-`scripts/roofline.py` places the 3-D kernels against the machine's measured peaks (a
+`scripts/roofline.py` places the 3-D kernels against each machine's measured peaks (a
 complex single-precision matrix product and a memory copy): flop rate against flops per
 byte, with PARDISO's flop count of the factorization (on the GPU too, where cuDSS orders
-the matrix itself, so its rate there is an estimate) and the factors' size. The
-factorization is compute bound, at about a third of the CPU's peak and a quarter of the
-GPU's. The solves, at the intensity of 25 right-hand sides, fall where memory bandwidth
-bounds them, at about a fifth of that bound on the CPU and a tenth on the GPU: the
-intensity counts each byte once, and the steps of a triangular solve wait on each
-other.
-The same script runs on a Stokes CPU node and a Newton V100 (`slurm/`), and its figure
-gains a panel for each machine.
+the matrix itself, so its rate there is an estimate) and the factors' size. The machines
+are the workstation above, a 48-core Intel Sapphire Rapids node and a GPU node with 16 CPU
+threads and a V100 (16 GB), both on university clusters; `slurm/roofline_submit_all.sh` runs the script on the two
+cluster nodes. The factorization is compute bound. On the CPUs it reaches a quarter to a
+half of the peak, near a half on the larger grids of the two cluster nodes; on the GPUs, an
+eighth to a quarter. The 48-core node factors 1.4 million unknowns (96 cubed) in 43 s. The
+solves' intensity counts each byte of the factors once for all 25 right-hand sides, so it
+is an upper bound; there they sit near each machine's knee and reach 3% to 19% of the roof:
+the steps of a triangular solve wait on each other, so they fill neither the memory
+bandwidth nor the arithmetic units. Each point is one grid, from 24 to 96 points a side.
 
 ## Tests
 
