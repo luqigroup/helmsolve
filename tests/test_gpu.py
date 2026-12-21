@@ -56,6 +56,9 @@ def test_gpu_matches_cpu(cpu):
     w = torch.view_as_real(torch.from_numpy(V))
     (gpu(mt) * w).sum().backward()
     assert _close(mt.grad.numpy(), op.vjp(m2, V), 1e-9)
+    assert _close(gpu.jacobian(m2[0], frequency=1), op.jacobian(m2[0], frequency=1), 1e-9)
+    dm = np.random.default_rng(2).standard_normal((2, m2.shape[1])) * 1e-3
+    assert _close(gpu.misfit_hvp(m2[0], dm, obs, 0.3), op.misfit_hvp(m2[0], dm, obs, 0.3), 1e-8)
 
 
 def test_gpu_options(cpu):

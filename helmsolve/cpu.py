@@ -88,6 +88,10 @@ class CpuBackend:
         """``-dA[dm] u = -omega^2 c (B u) dm``, for ``dm`` from :meth:`model`."""
         return -(self.cw[f] * dm)[:, None] * (self.B @ u)
 
+    def linear_source_adjoint(self, f: int, lam: np.ndarray, dm: np.ndarray) -> np.ndarray:
+        """``-dA[dm]^H lam = -B (conj(omega^2 c) dm lam)`` (``B`` is real and symmetric)."""
+        return -(self.B @ (np.conj(self.cw[f] * dm)[:, None] * lam))
+
     @staticmethod
     def prepare(m: np.ndarray) -> np.ndarray:
         """A model ``(Ne,)`` (grid order) as :meth:`values` takes it."""

@@ -104,6 +104,54 @@ def test_adjoint_identity(small_op):
     assert abs(lhs - rhs) <= 1e-10 * abs(lhs)
 
 
+def test_jacobian(small_op):
+    """The Jacobian's rows against the linearized solves (``jvp``) and the adjoint
+    (``vjp``), whole and through a linear ``reduce``."""
+    op, m = small_op
+    rng = np.random.default_rng(3)
+    for f in range(op.freqs.size):
+        J = op.jacobian(m, frequency=f)                          # (n_rec, n_src, Ne)
+        dm = rng.standard_normal((3, m.size))
+        jv = np.stack([op.jvp(m, d)[0, f] for d in dm], axis=-1)
+        assert np.abs(J @ dm.T - jv).max() <= 1e-9 * np.abs(jv).max()
+        V = np.zeros((1,) + op.data_shape, complex)
+        V[0, f] = rng.standard_normal(op.data_shape[1:]) + 1j * rng.standard_normal(
+            op.data_shape[1:])
+        vjp = op.vjp(m, V)[0]
+        assert np.abs(np.real(np.einsum("rs,rsk->k", np.conj(V[0, f]), J)) - vjp).max() \
+            <= 1e-9 * np.abs(vjp).max()
+        Jr = op.jacobian(m, reduce=lambda rows: rows @ dm.T, frequency=f)
+        assert np.abs(Jr - J @ dm.T).max() <= 1e-12 * np.abs(jv).max()
+
+
+def test_jacobian_single_precision():
+    op, m = small_problem("2d", precision="single")
+    ref, _ = small_problem("2d", precision="double")
+    J, Jd = op.jacobian(m), ref.jacobian(m)
+    assert J.dtype == np.complex128
+    assert np.abs(J - Jd).max() <= 1e-6 * np.abs(Jd).max()
+
+
+def test_misfit_hvp(small_op):
+    """Hessian-vector products against central differences of the gradient, with residuals
+    large enough that the residual's term counts, and their symmetry."""
+    op, m = small_op
+    rng = np.random.default_rng(4)
+    obs = op.data(m)[0]
+    m1 = m * (1 + 0.02 * rng.standard_normal(m.size))
+    dm = 1e-3 * m.mean() * rng.standard_normal((2, m.size))
+    hv = op.misfit_hvp(m1, dm, obs, 0.3)
+    eps = 1e-4
+    for j in range(2):
+        gp = op.misfit(m1 + eps * dm[j], obs, 0.3)[1][0]
+        gm = op.misfit(m1 - eps * dm[j], obs, 0.3)[1][0]
+        fd = (gp - gm) / (2 * eps)
+        assert np.abs(hv[j] - fd).max() <= 1e-5 * np.abs(fd).max()
+    assert abs(dm[0] @ hv[1] - dm[1] @ hv[0]) <= 1e-9 * abs(dm[0] @ hv[1])
+    gn = op.vjp(m1, op.jvp(m1, dm[:1]) / 0.3 ** 2)[0]           # Gauss-Newton alone
+    assert np.abs(hv[0] - gn).max() > 1e-3 * np.abs(gn).max()   # the residual's term counts
+
+
 def test_misfit_gradient(small_op):
     op, m = small_op
     rng = np.random.default_rng(1)

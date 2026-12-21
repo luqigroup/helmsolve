@@ -103,6 +103,10 @@ class GpuBackend:
         """``-dA[dm] u = -omega^2 c (B u) dm``."""
         return -(self.cw[f] * dm)[:, None] * (self.B @ u)
 
+    def linear_source_adjoint(self, f: int, lam: torch.Tensor, dm: torch.Tensor) -> torch.Tensor:
+        """``-dA[dm]^H lam = -B (conj(omega^2 c) dm lam)`` (``B`` is real and symmetric)."""
+        return -(self.B @ ((self.cw[f] * dm).conj().resolve_conj()[:, None] * lam))
+
     def model(self, m: np.ndarray) -> torch.Tensor:
         """A model-sized vector on the device."""
         return torch.from_numpy(np.asarray(m, np.float64)).to(self.device, self.real)
