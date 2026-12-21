@@ -150,6 +150,27 @@ def test_misfit_hvp(small_op):
     assert abs(dm[0] @ hv[1] - dm[1] @ hv[0]) <= 1e-9 * abs(dm[0] @ hv[1])
     gn = op.vjp(m1, op.jvp(m1, dm[:1]) / 0.3 ** 2)[0]           # Gauss-Newton alone
     assert np.abs(hv[0] - gn).max() > 1e-3 * np.abs(gn).max()   # the residual's term counts
+    kept = op.misfit_fields(m1, obs, 0.3)                       # the gradient's fields kept
+    assert np.allclose(op.misfit_hvp(m1, dm, obs, 0.3, fields=kept), hv, rtol=1e-12, atol=0)
+    with pytest.raises(ValueError):
+        op.misfit_hvp(m, dm, obs, 0.3, fields=kept)
+
+
+def test_misfit_hvp_blocks_and_reuse():
+    """Products with sources solved in blocks, and with reused factors, as without."""
+    op, m = small_problem("2d", precision="double")
+    rng = np.random.default_rng(6)
+    obs = op.data(m)[0]
+    m1 = m * (1 + 0.02 * rng.standard_normal(m.size))
+    dm = 1e-3 * m.mean() * rng.standard_normal((2, m.size))
+    ref = op.misfit_hvp(m1, dm, obs, 0.3)
+    for kwargs in ({"source_block": 3}, {"reuse_tol": 1e-13, "refine": 1}):
+        other, _ = small_problem("2d", precision="double", **kwargs)
+        other.misfit(m, obs, 0.3)                               # factors of another model
+        kept = other.misfit_fields(m1, obs, 0.3)
+        for fields in (None, kept):
+            got = other.misfit_hvp(m1, dm, obs, 0.3, fields=fields)
+            assert np.abs(got - ref).max() <= 1e-9 * np.abs(ref).max(), kwargs
 
 
 def test_misfit_gradient(small_op):

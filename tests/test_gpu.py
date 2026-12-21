@@ -59,6 +59,9 @@ def test_gpu_matches_cpu(cpu):
     assert _close(gpu.jacobian(m2[0], frequency=1), op.jacobian(m2[0], frequency=1), 1e-9)
     dm = np.random.default_rng(2).standard_normal((2, m2.shape[1])) * 1e-3
     assert _close(gpu.misfit_hvp(m2[0], dm, obs, 0.3), op.misfit_hvp(m2[0], dm, obs, 0.3), 1e-8)
+    kept = gpu.misfit_fields(m2[0], obs, 0.3)
+    assert _close(gpu.misfit_hvp(m2[0], dm, obs, 0.3, fields=kept),
+                  op.misfit_hvp(m2[0], dm, obs, 0.3), 1e-8)
 
 
 def test_gpu_options(cpu):

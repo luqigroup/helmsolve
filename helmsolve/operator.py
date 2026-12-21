@@ -365,7 +365,34 @@ class Helmholtz:
                 grads[b] += g
         return values, grads, data
 
-    def misfit_hvp(self, m, dm, observed, sd) -> np.ndarray:
+    def misfit_fields(self, m, observed, sd) -> dict:
+        """The forward and adjoint fields ``u`` and ``lam`` of :meth:`misfit`'s gradient at
+        one model ``(Ne,)``, per frequency, as an opaque dict for :meth:`misfit_hvp`: one
+        factorization and ``2 n_src`` solves per frequency, ``2 Ne n_src`` complex numbers
+        kept per frequency."""
+        m, obs, sd = self._hvp_args(m, observed, sd)
+
+        def body(be, sys):
+            o, s = be.array(obs[sys.f]), be.array(sd[sys.f])
+            us, lams = [], []
+            for cols in self._blocks:
+                u = sys.solve(be.sources(sys.f, cols))
+                lams.append(sys.solve(be.spread((be.record(u) - o[:, cols]) / s[:, cols] ** 2),
+                                      adjoint=True))
+                us.append(u)
+            return be.concat(us), be.concat(lams)
+
+        tasks = [(0, f) for f in range(self.freqs.size)]
+        return {"model": m[0].copy(), **dict(zip(tasks, self._run(body, m, tasks)))}
+
+    def _hvp_args(self, m, observed, sd):
+        m = self._check(m)
+        if m.shape[0] != 1:
+            raise ValueError(f"one model at a time; got {m.shape[0]}")
+        return (m, np.broadcast_to(np.asarray(observed, complex), self.data_shape),
+                np.broadcast_to(np.asarray(sd, float), self.data_shape))
+
+    def misfit_hvp(self, m, dm, observed, sd, fields: dict | None = None) -> np.ndarray:
         """Products of the Hessian of :meth:`misfit` at one model ``(Ne,)`` with the
         directions ``dm`` ``(k, Ne)``, ``(k, Ne)``, by second-order adjoints: with ``u`` and
         ``lam`` the forward and adjoint fields of the gradient (module docstring), for each
@@ -375,25 +402,29 @@ class Helmholtz:
             dg = -Re omega^2 c * sum_sources (conj(dlam) * (B u) + conj(lam) * (B du)),
 
         the Gauss-Newton term and the residual's term together. One factorization per
-        frequency, ``2 n_src`` solves shared and ``2 n_src`` more per direction (a product
-        by differences of two gradients takes two factorizations and ``4 n_src``)."""
-        m = self._check(m)
-        if m.shape[0] != 1:
-            raise ValueError(f"one model at a time; got {m.shape[0]}")
+        frequency, ``2 n_src`` solves for ``u`` and ``lam`` (none with ``fields`` from
+        :meth:`misfit_fields` at the same model, the same ``observed`` and ``sd``) and ``2
+        n_src`` per direction; a product by differences of two gradients takes two
+        factorizations and ``4 n_src``."""
+        m, obs, sd = self._hvp_args(m, observed, sd)
         dm = np.atleast_2d(np.asarray(dm, float))
         if dm.shape[1] != self.n_model:
             raise ValueError(f"dm must have shape (k, {self.n_model}); got {dm.shape}")
-        obs = np.broadcast_to(np.asarray(observed, complex), self.data_shape)
-        sd = np.broadcast_to(np.asarray(sd, float), self.data_shape)
+        if fields is not None and not np.array_equal(fields["model"], m[0]):
+            raise ValueError("fields are of another model")
 
         def body(be, sys):
             o, s = be.array(obs[sys.f]), be.array(sd[sys.f])
             dms = [be.model(d) for d in dm]
             out = [be.zeros() for _ in dms]
+            kept = None if fields is None else [be.adopt(x) for x in fields[sys.b, sys.f]]
             for cols in self._blocks:
-                u = sys.solve(be.sources(sys.f, cols))
                 s2 = s[:, cols] ** 2
-                lam = sys.solve(be.spread((be.record(u) - o[:, cols]) / s2), adjoint=True)
+                if kept is None:
+                    u = sys.solve(be.sources(sys.f, cols))
+                    lam = sys.solve(be.spread((be.record(u) - o[:, cols]) / s2), adjoint=True)
+                else:
+                    u, lam = kept[0][:, cols], kept[1][:, cols]
                 for j, d in enumerate(dms):
                     du = sys.solve(be.linear_source(sys.f, u, d))
                     rhs = be.spread(be.record(du) / s2) + be.linear_source_adjoint(sys.f, lam, d)
@@ -455,14 +486,24 @@ class Helmholtz:
 
         u, h = self._run(body, m, [(0, f)])[0]                  # (Ne, n_src), (n_rec, Ne)
         du = self.mats[f].model_derivative(u)                   # omega^2 c (B u)
+        if reduce is None:
+            return -h.astype(np.complex128)[:, None, :] * du.T[None]
+        # rows = -h du_s = -(hr a - hi b) - i (hr b + hi a), du_s = a + i b, in real buffers
+        hr, hi = (np.ascontiguousarray(h.real, np.float64), np.ascontiguousarray(h.imag, np.float64))
+        re, im, tmp = np.empty_like(hr), np.empty_like(hr), np.empty_like(hr)
         out = None
         for s in range(n_src):
-            rows = -h * du[:, s]
-            block = rows if reduce is None else (np.asarray(reduce(np.ascontiguousarray(
-                rows.real))) + 1j * np.asarray(reduce(np.ascontiguousarray(rows.imag))))
+            a, b = du[:, s].real, du[:, s].imag
+            np.multiply(hi, b, out=re)
+            re -= np.multiply(hr, a, out=tmp)
+            np.multiply(hr, b, out=im)
+            im += np.multiply(hi, a, out=tmp)
+            im *= -1.0
+            block_re, block_im = np.asarray(reduce(re)), np.asarray(reduce(im))
             if out is None:
-                out = np.empty((n_rec, n_src, block.shape[1]), np.complex128)
-            out[:, s] = block
+                out = np.empty((n_rec, n_src, block_re.shape[1]), np.complex128)
+            out[:, s].real = block_re
+            out[:, s].imag = block_im
         return out
 
     def jvp(self, m, dm) -> np.ndarray:
