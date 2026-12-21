@@ -102,7 +102,13 @@ def cpu_kernels(mat, values, a) -> dict:
     A = sp.csr_matrix((values.astype(np.complex64), mat.indices, mat.indptr), shape=mat.shape)
     s = mkl.MKLPardisoSolver(A, matrix_type="complex_structurally_symmetric",
                              report_mflops=True, factor=True)
-    flops, nnz_lu = float(s.iparm[18]) * 1e6, float(s.iparm[17])
+    # PARDISO keeps these counts in 32-bit integers: nnz(L+U) wraps to a negative number
+    # past 2^31 (about 1.4 million unknowns in 3-D), so read them modulo 2^32; past 2^32 the
+    # count would wrap again, which the check below catches only partly
+    flops = float(int(s.iparm[18]) % 2 ** 32) * 1e6
+    nnz_lu = float(int(s.iparm[17]) % 2 ** 32)
+    if not mat.nnz <= nnz_lu < 2.0 ** 32:
+        raise ValueError(f"PARDISO's count of nnz(L+U), {nnz_lu:.4g}, is out of range")
     tf = _best(lambda: s.refactor(A), a.repeat)
     n, k = mat.shape[0], a.rhs
     b = (np.random.default_rng(0).standard_normal((n, k)) + 0j).astype(np.complex64)
