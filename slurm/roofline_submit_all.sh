@@ -25,8 +25,11 @@ case "$(hostname -s)" in
 esac
 NAME=helmsolve_roofline_$CLUSTER
 [ -f "$REPO/logs/cluster_setup_done" ] || { echo "run slurm/cluster_setup.sh first"; exit 1; }
-if squeue -h -u "$USER" -n "$NAME" -o "%i" | grep -q .; then
-  echo "skip: $NAME is queued or running ($(squeue -h -u "$USER" -n "$NAME" -o "%i" | head -1))"
+# without Slurm on the path an empty squeue would read as nothing queued
+command -v squeue > /dev/null && command -v sbatch > /dev/null ||
+  { echo "no squeue or sbatch here: run this from a login shell (bash -l)"; exit 1; }
+if squeue -h -u "${USER:-$(id -un)}" -n "$NAME" -o "%i" | grep -q .; then
+  echo "skip: $NAME is queued or running ($(squeue -h -u "${USER:-$(id -un)}" -n "$NAME" -o "%i" | head -1))"
   exit 0
 fi
 if compgen -G "$REPO/data/checkpoints/roofline*/roofline_$LABEL.json" > /dev/null; then
