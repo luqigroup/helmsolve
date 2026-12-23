@@ -455,6 +455,29 @@ class Helmholtz:
             out[b] += g
         return out
 
+    def jacobian_factors(self, m, frequency: int = 0) -> tuple[np.ndarray, np.ndarray]:
+        """The two factors of the Jacobian at one model ``(Ne,)`` and frequency index, ``h``
+        ``(n_rec, Ne)`` and ``w`` ``(Ne, n_src)`` complex, with ``J[(r, s), :] = -h[r] *
+        w[:, s]`` (:meth:`jacobian`): for a caller that forms or reduces the rows itself,
+        on a GPU say."""
+        m = self._check(m)
+        if m.shape[0] != 1:
+            raise ValueError(f"one model at a time; got {m.shape[0]}")
+        f = int(frequency)
+        n_rec = self.data_shape[1]
+
+        def body(be, sys):
+            u = be.out(be.concat([sys.solve(be.sources(sys.f, c)) for c in self._blocks]))
+            h = []
+            for a in range(0, n_rec, self.block):
+                e = np.zeros((n_rec, min(self.block, n_rec - a)))
+                e[np.arange(a, a + e.shape[1]), np.arange(e.shape[1])] = 1.0
+                h.append(be.out(sys.solve(be.spread(be.array(e)), adjoint=True)))
+            return np.asarray(u, np.complex128), np.conj(np.concatenate(h, axis=1)).T
+
+        u, h = self._run(body, m, [(0, f)])[0]                  # (Ne, n_src), (n_rec, Ne)
+        return h, self.mats[f].model_derivative(u)              # omega^2 c (B u)
+
     def jacobian(self, m, reduce=None, frequency: int = 0) -> np.ndarray:
         """The Jacobian of the data at one model ``(Ne,)`` and frequency index. Since ``A(m)
         = DEL + diag(omega^2 c m) B`` (:mod:`helmsolve.assembly`), the row of datum ``(r,
@@ -469,23 +492,8 @@ class Helmholtz:
         arrays to ``(n_rec, p)``, is applied to the real and the imaginary parts of each
         source's rows in turn, so that the ``n_rec n_src Ne`` entries are never held at
         once. Returns ``(n_rec, n_src, p)`` complex128 (``p = Ne`` without ``reduce``)."""
-        m = self._check(m)
-        if m.shape[0] != 1:
-            raise ValueError(f"one model at a time; got {m.shape[0]}")
-        f = int(frequency)
         n_rec, n_src = self.data_shape[1:]
-
-        def body(be, sys):
-            u = be.out(be.concat([sys.solve(be.sources(sys.f, c)) for c in self._blocks]))
-            h = []
-            for a in range(0, n_rec, self.block):
-                e = np.zeros((n_rec, min(self.block, n_rec - a)))
-                e[np.arange(a, a + e.shape[1]), np.arange(e.shape[1])] = 1.0
-                h.append(be.out(sys.solve(be.spread(be.array(e)), adjoint=True)))
-            return np.asarray(u, np.complex128), np.conj(np.concatenate(h, axis=1)).T
-
-        u, h = self._run(body, m, [(0, f)])[0]                  # (Ne, n_src), (n_rec, Ne)
-        du = self.mats[f].model_derivative(u)                   # omega^2 c (B u)
+        h, du = self.jacobian_factors(m, frequency)
         if reduce is None:
             return -h.astype(np.complex128)[:, None, :] * du.T[None]
         # rows = -h du_s = -(hr a - hi b) - i (hr b + hi a), du_s = a + i b, in real buffers

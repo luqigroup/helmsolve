@@ -120,6 +120,8 @@ def test_jacobian(small_op):
         vjp = op.vjp(m, V)[0]
         assert np.abs(np.real(np.einsum("rs,rsk->k", np.conj(V[0, f]), J)) - vjp).max() \
             <= 1e-9 * np.abs(vjp).max()
+        h, w = op.jacobian_factors(m, frequency=f)
+        assert np.abs(-h[:, None, :] * w.T[None] - J).max() <= 1e-12 * np.abs(J).max()
         Jr = op.jacobian(m, reduce=lambda rows: rows @ dm.T, frequency=f)
         assert np.abs(Jr - J @ dm.T).max() <= 1e-12 * np.abs(jv).max()
 
